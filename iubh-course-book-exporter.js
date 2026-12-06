@@ -6,6 +6,7 @@
 // @downloadURL  https://raw.githubusercontent.com/sarumaj/iubh-tempermonkey-course-registration/main/iubh-course-book-exporter.js
 // @description  Textbook PDF exporter for mycampus.iu.org that waits for formula rendering, embeds MathML-SVG formulas as vector snapshots, and keeps clean pagination
 // @match        https://mycampus.iu.org/learn/courses/*
+// @icon         https://www.google.com/s2/favicons?sz=64&domain=iu.org
 // @connect      idss-assets.iu.org
 // @connect      iu.org
 // @run-at       document-idle
