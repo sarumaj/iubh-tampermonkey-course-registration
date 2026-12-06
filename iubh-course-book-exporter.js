@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         IU myCampus Course Book PDF Exporter
 // @namespace    http://tampermonkey.net
-// @version      49.0
+// @version      50.0
 // @updateURL    https://raw.githubusercontent.com/sarumaj/iubh-tempermonkey-course-registration/main/iubh-course-book-exporter.js
 // @downloadURL  https://raw.githubusercontent.com/sarumaj/iubh-tempermonkey-course-registration/main/iubh-course-book-exporter.js
 // @description  Textbook PDF exporter for mycampus.iu.org that waits for formula rendering, embeds MathML-SVG formulas as vector snapshots, and keeps clean pagination
@@ -248,6 +248,21 @@
       img.addEventListener('load', finish, { once: true });
       img.addEventListener('error', finish, { once: true });
     });
+  }
+
+  // The site shows a blank, correctly sized PNG data URL until an image nears
+  // the viewport, then swaps in the real URL (IntersectionObserver, so it
+  // needs a rendered frame). Images this script embedded carry data-orig-src.
+  function isLazyPlaceholder(img) {
+    return (img.getAttribute('src') || '').startsWith('data:') &&
+      !img.hasAttribute('data-orig-src') &&
+      !img.closest('.mathml-container');
+  }
+
+  async function waitForRealSrc(img, timeoutMs = 1500) {
+    const deadline = Date.now() + timeoutMs;
+    while (isLazyPlaceholder(img) && Date.now() < deadline) await sleep(20);
+    return !isLazyPlaceholder(img);
   }
 
   const CONTENT_EXCLUDE = 'nav, header, aside, [data-testid="layout-header"], #iu-pdf-exporter-panel, #iu-inplace-print-mount';
@@ -904,9 +919,17 @@
       el => !el.closest('nav, header, aside, [data-testid="layout-header"], #iu-pdf-exporter-panel')
     );
 
+    let placeholderMisses = 0;
     for (let i = 0; i < pass1Targets.length; i++) {
       const el = pass1Targets[i];
+      if (document.hidden) await waitUntilTabVisible(statusText);
       el.scrollIntoView({ behavior: 'instant', block: 'center' });
+      const lazyImg = el.tagName === 'IMG' ? el : el.querySelector('img');
+      if (lazyImg && isLazyPlaceholder(lazyImg)) {
+        // Back off when data URLs evidently are not placeholders here.
+        const swapped = await waitForRealSrc(lazyImg, placeholderMisses >= 5 ? 150 : 1500);
+        placeholderMisses = swapped ? 0 : placeholderMisses + 1;
+      }
       harvestAndQueueLiveImages();
       if (i % 3 === 0) {
         statusText.textContent = `Scanning figures (${i + 1}/${pass1Targets.length} | ${completed}/${queuedUrls.size} ready)...`;
@@ -922,7 +945,7 @@
     const leftovers = Array.from(root.querySelectorAll('img')).filter(img => {
       if (img.closest('nav, header, aside, [data-testid="layout-header"], #iu-pdf-exporter-panel')) return false;
       const src = img.getAttribute('src') || '';
-      return !src.startsWith('data:');
+      return !src.startsWith('data:') || isLazyPlaceholder(img);
     });
 
     for (let i = 0; i < leftovers.length; i++) {
@@ -930,6 +953,7 @@
       const cap = resolveCaption(img);
       statusText.textContent = `Recovering image ${i + 1}/${leftovers.length}...`;
       img.scrollIntoView({ behavior: 'instant', block: 'center' });
+      if (isLazyPlaceholder(img)) await waitForRealSrc(img);
       await waitForImgReady(img, 350);
       const validUrl = getValidAssetUrl(img);
       if (validUrl) {
@@ -943,6 +967,11 @@
     }
 
     harvestAndQueueLiveImages();
+
+    const stillBlank = Array.from(root.querySelectorAll('img')).filter(
+      img => !img.closest(CONTENT_EXCLUDE) && isLazyPlaceholder(img)
+    ).length;
+    if (stillBlank) console.warn(`[IU PDF Exporter] ${stillBlank} lazy image(s) never loaded and will be blank.`);
 
     const mathSvgCount = root.querySelectorAll('.mathml-container svg, .mathml-svg-container svg').length;
 
